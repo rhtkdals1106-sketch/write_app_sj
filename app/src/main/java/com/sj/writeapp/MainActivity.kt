@@ -1,127 +1,289 @@
 package com.sj.writeapp
 
+import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ContentValues
+import android.content.Intent
 import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
-import android.view.Gravity
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Base64
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
+import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.TextView
+import android.widget.Toast
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.Scope
+import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.common.model.RemoteModelManager
+import com.google.mlkit.vision.digitalink.DigitalInkRecognition
+import com.google.mlkit.vision.digitalink.DigitalInkRecognitionModel
+import com.google.mlkit.vision.digitalink.DigitalInkRecognitionModelIdentifier
+import com.google.mlkit.vision.digitalink.DigitalInkRecognizerOptions
+import com.google.mlkit.vision.digitalink.Ink
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 
+/**
+ * 웹앱(https://rhtkdals1106-sketch.github.io/write-app-web/)을 그대로 띄우는 얇은 껍데기.
+ * 웹에서 안 되는 것만 여기서 채운다: S Pen 옆 버튼, 손글씨 → 텍스트, 파일 저장, 구글 로그인.
+ */
 class MainActivity : Activity() {
-    private lateinit var ink: InkView
-    private val d by lazy { resources.displayMetrics.density }
-    private val accent = Color.parseColor("#1f5fd6")
-    private val sel = Color.parseColor("#e8eefc")
-    private val line = Color.parseColor("#e3e6ea")
+    private val home = "https://rhtkdals1106-sketch.github.io/write-app-web/"
+    private lateinit var web: WebView
+    private var fileCb: ValueCallback<Array<Uri>>? = null
+    private var authId = 0
+    private var penBtn = false
+    private val saves = HashMap<Int, Triple<String, String, ByteArrayOutputStream>>()
 
-    private fun px(v: Float) = (v * d).toInt()
-
-    private fun btn(label: String, onClick: () -> Unit) = TextView(this).apply {
-        text = label; textSize = 15f; gravity = Gravity.CENTER
-        setTextColor(Color.parseColor("#16181c"))
-        minWidth = px(44f); minHeight = px(44f)
-        setPadding(px(10f), 0, px(10f), 0)
-        isClickable = true; setOnClickListener { onClick() }
-        layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, px(44f)).apply { marginEnd = px(4f) }
-        mark(this, false)
-    }
-
-    private fun mark(v: View, on: Boolean) {
-        v.background = GradientDrawable().apply {
-            cornerRadius = 10 * d
-            setColor(if (on) sel else Color.TRANSPARENT)
-            setStroke(px(1f), if (on) accent else Color.TRANSPARENT)
-        }
-    }
-
-    private fun sep() = View(this).apply {
-        setBackgroundColor(line)
-        layoutParams = LinearLayout.LayoutParams(px(1f), px(28f)).apply { marginStart = px(4f); marginEnd = px(8f) }
-    }
-
-    private fun swatch(c: Int, w: Float, h: Float) = GradientDrawable().apply {
-        if (w == h) shape = GradientDrawable.OVAL else cornerRadius = 4 * d
-        setColor(c); setSize(px(w), px(h))
-    }
-
+    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        window.statusBarColor = Color.WHITE
+        val root = FrameLayout(this)
+        root.setBackgroundColor(Color.parseColor("#f3f5f8"))
         @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-
-        ink = InkView(this)
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.WHITE); setPadding(px(10f), px(6f), px(10f), px(6f))
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        // 상태 표시줄·내비게이션 바·키보드에 가리지 않게 여백을 둔다
+        root.setOnApplyWindowInsetsListener { v, i ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val s = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+                v.setPadding(s.left, s.top, s.right, s.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                v.setPadding(i.systemWindowInsetLeft, i.systemWindowInsetTop, i.systemWindowInsetRight, i.systemWindowInsetBottom)
+            }
+            i
         }
-
-        val pen = btn("펜") { ink.eraserTool = false }
-        val eraser = btn("지우개") { ink.eraserTool = true }
-        ink.onToolChanged = { e -> mark(pen, !e); mark(eraser, e) }
-        mark(pen, true)
-        bar.addView(pen); bar.addView(eraser); bar.addView(sep())
-
-        val colors = listOf("#16181c", "#1f5fd6", "#d62828").map { Color.parseColor(it) }
-        val colorBtns = ArrayList<TextView>()
-        colors.forEachIndexed { i, c ->
-            val v = btn("") {}
-            v.setCompoundDrawablesRelativeWithIntrinsicBounds(swatch(c, 20f, 20f), null, null, null)
-            v.setOnClickListener { ink.color = c; colorBtns.forEach { mark(it, it === v) }; ink.eraserTool = false }
-            colorBtns.add(v); bar.addView(v); mark(v, i == 0)
-        }
-        bar.addView(sep())
-
-        val sizes = listOf(2f, 3.5f, 6f)
-        val sizeBtns = ArrayList<TextView>()
-        sizes.forEachIndexed { i, s ->
-            val v = btn("") {}
-            v.setCompoundDrawablesRelativeWithIntrinsicBounds(swatch(Color.parseColor("#16181c"), 22f, s * 1.3f + 0.01f), null, null, null)
-            v.setOnClickListener { ink.size = s; sizeBtns.forEach { mark(it, it === v) }; ink.eraserTool = false }
-            sizeBtns.add(v); bar.addView(v); mark(v, i == 1)
-        }
-        bar.addView(sep())
-
-        val undo = btn("↶") { ink.undo() }
-        val redo = btn("↷") { ink.redo() }
-        val clear = btn("전체 지우기") { ink.clearAll() }
-        undo.textSize = 22f; redo.textSize = 22f
-        bar.addView(undo); bar.addView(redo); bar.addView(clear); bar.addView(sep())
-
-        lateinit var finger: TextView
-        finger = btn("손가락으로 쓰기") { ink.fingerDraw = !ink.fingerDraw; mark(finger, ink.fingerDraw) }
-        bar.addView(finger)
-
-        val info = TextView(this).apply {
-            textSize = 12f; setTextColor(Color.parseColor("#80000000"))
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
-        }
-        bar.addView(info)
-        ink.onDiag = { info.text = it }
-
-        fun upd() {
-            undo.isEnabled = ink.canUndo; undo.alpha = if (ink.canUndo) 1f else .35f
-            redo.isEnabled = ink.canRedo; redo.alpha = if (ink.canRedo) 1f else .35f
-            clear.isEnabled = ink.hasInk; clear.alpha = if (ink.hasInk) 1f else .35f
-        }
-        ink.onStateChanged = { upd() }
-        upd()
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            fitsSystemWindows = true
-            setBackgroundColor(Color.WHITE)
-            addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            addView(View(this@MainActivity).apply { setBackgroundColor(line) }, LinearLayout.LayoutParams(MATCH_PARENT, px(1f)))
-            addView(FrameLayout(this@MainActivity).apply { addView(ink, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)) },
-                LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        }
+        web = WebView(this)
+        root.addView(web, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         setContentView(root)
+
+        web.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            setSupportZoom(false)
+            textZoom = 100
+            allowFileAccess = false
+            setSupportMultipleWindows(false)
+        }
+        web.overScrollMode = View.OVER_SCROLL_NEVER
+        web.addJavascriptInterface(Bridge(), "SJNative")
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
+                val s = r.url.scheme
+                if (s == "https" || s == "http") return false          // 앱 화면과 로그인 화면은 안에서 연다
+                try { startActivity(Intent(Intent.ACTION_VIEW, r.url)) } catch (_: Exception) { }
+                return true
+            }
+            override fun onReceivedError(v: WebView, r: WebResourceRequest, e: WebResourceError) {
+                if (!r.isForMainFrame) return
+                v.loadDataWithBaseURL(null, OFFLINE, "text/html", "utf-8", null)
+            }
+        }
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(v: WebView, cb: ValueCallback<Array<Uri>>, p: FileChooserParams): Boolean {
+                fileCb?.onReceiveValue(null)
+                fileCb = cb
+                return try { startActivityForResult(p.createIntent(), RC_FILE); true } catch (e: Exception) { fileCb = null; false }
+            }
+        }
+        if (b != null) web.restoreState(b) else web.loadUrl(target(intent) ?: home)
+    }
+
+    private fun target(i: Intent?): String? = i?.data?.toString()?.takeIf { it.startsWith(home) }
+
+    override fun onNewIntent(i: Intent) {
+        super.onNewIntent(i)
+        val frag = Uri.parse(target(i) ?: return).fragment ?: return
+        web.evaluateJavascript("location.hash=" + JSONObject.quote("#$frag"), null)
+    }
+
+    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); web.saveState(out) }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (web.canGoBack()) web.goBack() else {
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
+        }
+    }
+
+    // ---------- S Pen 옆 버튼 ----------
+    private fun isPen(e: MotionEvent): Boolean {
+        val t = e.getToolType(0)
+        return t == MotionEvent.TOOL_TYPE_STYLUS || t == MotionEvent.TOOL_TYPE_ERASER
+    }
+
+    /** 옆 버튼(또는 지우개 끝)이 눌렸는지. 삼성 기기는 버튼을 누른 채 대면 동작 코드가 211~214 로 온다 */
+    private fun btnOf(e: MotionEvent): Boolean {
+        if (e.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER) return true
+        val m = MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_STYLUS_SECONDARY or MotionEvent.BUTTON_SECONDARY
+        return (e.buttonState and m) != 0 || e.actionMasked in 211..214
+    }
+
+    private fun setBtn(on: Boolean) {
+        if (on == penBtn) return
+        penBtn = on
+        web.evaluateJavascript("window.N&&(N.penBtn=$on)", null)
+    }
+
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        if (isPen(e)) {
+            setBtn(btnOf(e))
+            val std = when (e.actionMasked) {
+                211 -> MotionEvent.ACTION_DOWN; 212 -> MotionEvent.ACTION_UP
+                213 -> MotionEvent.ACTION_MOVE; 214 -> MotionEvent.ACTION_CANCEL
+                else -> -1
+            }
+            if (std >= 0) {          // 웹 화면이 알아듣는 일반 동작으로 바꿔서 넘긴다
+                val c = MotionEvent.obtain(e)
+                c.action = std
+                try { return super.dispatchTouchEvent(c) } finally { c.recycle() }
+            }
+        }
+        return super.dispatchTouchEvent(e)
+    }
+
+    override fun dispatchGenericMotionEvent(e: MotionEvent): Boolean {
+        if (e.isFromSource(InputDevice.SOURCE_STYLUS) || isPen(e)) {
+            val a = e.actionMasked
+            if (a == MotionEvent.ACTION_HOVER_MOVE || a == MotionEvent.ACTION_HOVER_ENTER) setBtn(btnOf(e))
+        }
+        return super.dispatchGenericMotionEvent(e)
+    }
+
+    // ---------- 웹 → 앱 호출 ----------
+    private fun reply(id: Int, ok: Boolean, v: String) = runOnUiThread {
+        web.evaluateJavascript("window.N&&N.native&&N.native._cb($id,$ok,${JSONObject.quote(v)})", null)
+    }
+
+    private fun toast(s: String) = runOnUiThread { Toast.makeText(this, s, Toast.LENGTH_LONG).show() }
+
+    inner class Bridge {
+        @JavascriptInterface fun recognize(id: Int, json: String) = runOnUiThread { doRecognize(id, json) }
+        @JavascriptInterface fun googleToken(id: Int, interactive: Boolean) = runOnUiThread { doGoogle(id, interactive) }
+        @JavascriptInterface fun reload() = runOnUiThread { web.loadUrl(home) }
+
+        @JavascriptInterface fun saveBegin(id: Int, name: String, mime: String) {
+            synchronized(saves) { saves[id] = Triple(name, mime, ByteArrayOutputStream()) }
+        }
+        @JavascriptInterface fun saveChunk(id: Int, b64: String) {
+            val s = synchronized(saves) { saves[id] } ?: return
+            s.third.write(Base64.decode(b64, Base64.DEFAULT))
+        }
+        @JavascriptInterface fun saveEnd(id: Int) {
+            val s = synchronized(saves) { saves.remove(id) } ?: return reply(id, false, "저장할 내용이 없습니다.")
+            try {
+                val cv = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, s.first)
+                    put(MediaStore.MediaColumns.MIME_TYPE, s.second)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                }
+                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: throw Exception("저장 위치를 만들지 못했습니다.")
+                contentResolver.openOutputStream(uri).use { o -> o!!.write(s.third.toByteArray()) }
+                toast("다운로드 폴더에 저장했습니다: ${s.first}")
+                reply(id, true, "")
+            } catch (e: Exception) { reply(id, false, e.message ?: "저장 오류") }
+        }
+    }
+
+    // ---------- 손글씨 → 텍스트 (ML Kit, 기기 안에서 처리) ----------
+    private fun doRecognize(id: Int, json: String) {
+        val mid = try { DigitalInkRecognitionModelIdentifier.fromLanguageTag("ko") } catch (e: Exception) { null }
+        if (mid == null) { reply(id, false, "한국어 인식을 쓸 수 없습니다."); return }
+        val model = DigitalInkRecognitionModel.builder(mid).build()
+        val mgr = RemoteModelManager.getInstance()
+        fun run() {
+            val rec = DigitalInkRecognition.getClient(DigitalInkRecognizerOptions.builder(model).build())
+            val lines = JSONArray(json)
+            val out = ArrayList<String>()
+            fun step(i: Int) {
+                if (i >= lines.length()) { rec.close(); reply(id, true, out.joinToString("\n")); return }
+                val ink = Ink.builder()
+                val ls = lines.getJSONArray(i)
+                for (s in 0 until ls.length()) {
+                    val p = ls.getJSONArray(s)
+                    val sb = Ink.Stroke.builder()
+                    var k = 0
+                    while (k + 1 < p.length()) { sb.addPoint(Ink.Point.create(p.getDouble(k).toFloat(), p.getDouble(k + 1).toFloat())); k += 2 }
+                    ink.addStroke(sb.build())
+                }
+                rec.recognize(ink.build())
+                    .addOnSuccessListener { r ->
+                        val t = r.candidates.firstOrNull()?.text
+                        if (!t.isNullOrBlank()) out.add(t)
+                        step(i + 1)
+                    }
+                    .addOnFailureListener { e -> rec.close(); reply(id, false, e.message ?: "인식 오류") }
+            }
+            step(0)
+        }
+        mgr.isModelDownloaded(model)
+            .addOnSuccessListener { has ->
+                if (has) run() else {
+                    toast("한글 인식 자료를 받는 중입니다. 처음 한 번만 받습니다.")
+                    mgr.download(model, DownloadConditions.Builder().build())
+                        .addOnSuccessListener { run() }
+                        .addOnFailureListener { e -> reply(id, false, "인식 자료를 받지 못했습니다: ${e.message}") }
+                }
+            }
+            .addOnFailureListener { e -> reply(id, false, e.message ?: "인식 오류") }
+    }
+
+    // ---------- 구글 로그인 (Drive 의 이 앱 파일만 보는 권한) ----------
+    private fun doGoogle(id: Int, interactive: Boolean) {
+        val req = AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope("https://www.googleapis.com/auth/drive.file")))
+            .build()
+        Identity.getAuthorizationClient(this).authorize(req)
+            .addOnSuccessListener { r ->
+                val pi = r.pendingIntent
+                if (r.hasResolution() && pi != null) {
+                    if (!interactive) reply(id, true, "") else {
+                        authId = id
+                        try { startIntentSenderForResult(pi.intentSender, RC_AUTH, null, 0, 0, 0) }
+                        catch (e: Exception) { reply(id, false, e.message ?: "로그인 창을 열지 못했습니다.") }
+                    }
+                } else reply(id, true, r.accessToken ?: "")
+            }
+            .addOnFailureListener { e -> reply(id, false, e.message ?: "구글 로그인 오류") }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(rc: Int, result: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(rc, result, data)
+        if (rc == RC_FILE) {
+            fileCb?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data))
+            fileCb = null
+        } else if (rc == RC_AUTH) {
+            try {
+                val r = Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(data)
+                reply(authId, true, r.accessToken ?: "")
+            } catch (e: Exception) { reply(authId, true, "") }
+        }
+    }
+
+    companion object {
+        private const val RC_FILE = 11
+        private const val RC_AUTH = 12
+        private const val OFFLINE = "<meta name=viewport content='width=device-width,initial-scale=1'>" +
+            "<body style='font:17px sans-serif;display:grid;place-items:center;height:90vh;margin:0;background:#f3f5f8;color:#1a1d23;text-align:center'>" +
+            "<div><p>인터넷에 연결되지 않아 앱을 처음 불러오지 못했습니다.<br>한 번 열린 뒤에는 인터넷 없이도 쓸 수 있습니다.</p>" +
+            "<button onclick='SJNative.reload()' style='font:inherit;padding:10px 22px;border-radius:10px;border:1px solid #c9ced6;background:#fff'>다시 시도</button></div>"
     }
 }
