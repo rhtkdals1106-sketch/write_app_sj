@@ -49,7 +49,10 @@ import java.io.FileOutputStream
  * 웹앱(https://rhtkdals1106-sketch.github.io/write-app-web/)을 그대로 띄우는 얇은 껍데기.
  * 웹에서 안 되는 것만 여기서 채운다: S Pen 옆 버튼, 손글씨 → 텍스트, 파일 저장, 구글 로그인.
  */
-class MainActivity : Activity() {
+// 새 창으로 연 노트 창. 첫 창과 같은 화면을 쓰되 여러 개를 띄울 수 있다(분할 화면·팝업 창).
+class WindowActivity : MainActivity()
+
+open class MainActivity : Activity() {
     private val home = "https://rhtkdals1106-sketch.github.io/write-app-web/"
     private lateinit var web: WebView
     private var fileCb: ValueCallback<Array<Uri>>? = null
@@ -210,6 +213,12 @@ class MainActivity : Activity() {
         @JavascriptInterface fun recognize(id: Int, json: String) = runOnUiThread { doRecognize(id, json) }
         @JavascriptInterface fun googleToken(id: Int, interactive: Boolean) = runOnUiThread { doGoogle(id, interactive) }
         @JavascriptInterface fun reload() = runOnUiThread { web.loadUrl(home) }
+        @JavascriptInterface fun newWindow(url: String) = runOnUiThread {
+            if (!url.startsWith(home)) return@runOnUiThread
+            val i = Intent(this@MainActivity, WindowActivity::class.java).setData(Uri.parse(url))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
+            try { startActivity(i) } catch (e: Exception) { toast("새 창을 열지 못했습니다.") }
+        }
 
         // PDF 원본을 웹 화면에서 넘겨받아 앱 안에 보관(자체 엔진이 읽을 수 있게)
         @JavascriptInterface fun pdfHas(id: String): Boolean = okId(id) && pdfFile(id).exists()
