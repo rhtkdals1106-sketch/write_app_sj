@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
     <application
-        android:label="필기"
+        android:label="필기 노트"
         android:icon="@android:drawable/ic_menu_edit"
         android:allowBackup="false"
         android:hardwareAccelerated="true"
@@ -9,11 +10,30 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|uiMode|density">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- 노션 등에 붙여 둔 노트 링크를 앱으로 열기 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="rhtkdals1106-sketch.github.io" android:pathPrefix="/write-app-web" />
+            </intent-filter>
         </activity>
+        <!-- 새 창으로 연 노트: 여러 개를 따로 띄워 분할 화면·팝업 창에서 함께 쓴다 -->
+        <activity
+            android:name=".WindowActivity"
+            android:exported="false"
+            android:label="필기 노트"
+            android:documentLaunchMode="always"
+            android:autoRemoveFromRecents="true"
+            android:resizeableActivity="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|uiMode|density" />
     </application>
 </manifest>

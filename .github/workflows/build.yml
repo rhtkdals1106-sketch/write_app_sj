@@ -1,7 +1,7 @@
 name: Build APK
 on:
   push:
-    branches: [main]
+    branches: [main, claude/project-thread-bvaxi4]
   workflow_dispatch:
 permissions:
   contents: write
@@ -23,11 +23,11 @@ jobs:
         with:
           name: write_app_sj-apk
           path: write_app_sj.apk
-      - name: Publish to "latest" release
+      - name: Publish release (main 은 latest, 그 밖의 브랜치는 preview)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: latest
-          name: 최신 APK
-          prerelease: false
-          make_latest: true
+          tag_name: ${{ github.ref_name == 'main' && 'latest' || 'preview' }}
+          name: ${{ github.ref_name == 'main' && '최신 APK' || '미리보기 APK' }}
+          prerelease: ${{ github.ref_name != 'main' }}
+          make_latest: ${{ github.ref_name == 'main' }}
           files: write_app_sj.apk
