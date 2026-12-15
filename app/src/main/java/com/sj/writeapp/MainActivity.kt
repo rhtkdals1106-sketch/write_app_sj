@@ -4,7 +4,10 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ContentValues
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -20,6 +23,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -36,7 +40,10 @@ import com.google.mlkit.vision.digitalink.DigitalInkRecognizerOptions
 import com.google.mlkit.vision.digitalink.Ink
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 
 /**
  * 웹앱(https://rhtkdals1106-sketch.github.io/write-app-web/)을 그대로 띄우는 얇은 껍데기.
@@ -88,6 +95,10 @@ class MainActivity : Activity() {
                 if (s == "https" || s == "http") return false          // 앱 화면과 로그인 화면은 안에서 연다
                 try { startActivity(Intent(Intent.ACTION_VIEW, r.url)) } catch (_: Exception) { }
                 return true
+            }
+            override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
+                if (r.url.host != PDF_HOST) return null
+                return try { pdfServe(r.url) } catch (e: Throwable) { resp(500, "text/plain", (e.message ?: "오류").toByteArray()) }
             }
             override fun onReceivedError(v: WebView, r: WebResourceRequest, e: WebResourceError) {
                 if (!r.isForMainFrame) return
@@ -200,6 +211,21 @@ class MainActivity : Activity() {
         @JavascriptInterface fun googleToken(id: Int, interactive: Boolean) = runOnUiThread { doGoogle(id, interactive) }
         @JavascriptInterface fun reload() = runOnUiThread { web.loadUrl(home) }
 
+        // PDF 원본을 웹 화면에서 넘겨받아 앱 안에 보관(자체 엔진이 읽을 수 있게)
+        @JavascriptInterface fun pdfHas(id: String): Boolean = okId(id) && pdfFile(id).exists()
+        @JavascriptInterface fun pdfBegin(id: String) {
+            if (!okId(id)) return
+            synchronized(pdfIn) { pdfIn.remove(id)?.close(); pdfIn[id] = FileOutputStream(File(pdfDir(), "$id.part")) }
+        }
+        @JavascriptInterface fun pdfChunk(id: String, b64: String) {
+            val o = synchronized(pdfIn) { pdfIn[id] } ?: return
+            o.write(Base64.decode(b64, Base64.DEFAULT))
+        }
+        @JavascriptInterface fun pdfEnd(id: String): Boolean {
+            val o = synchronized(pdfIn) { pdfIn.remove(id) } ?: return false
+            return try { o.close(); File(pdfDir(), "$id.part").renameTo(pdfFile(id)) } catch (e: Exception) { false }
+        }
+
         @JavascriptInterface fun saveBegin(id: Int, name: String, mime: String) {
             synchronized(saves) { saves[id] = Triple(name, mime, ByteArrayOutputStream()) }
         }
@@ -221,6 +247,63 @@ class MainActivity : Activity() {
                 reply(id, true, "")
             } catch (e: Exception) { reply(id, false, e.message ?: "저장 오류") }
         }
+    }
+
+    // ---------- PDF 를 기기 자체 엔진으로 그리기 ----------
+    // 웹 화면이 https://sjnote.native/pdf/<id>/<쪽>?w=<너비> 를 요청하면 여기서 그림을 만들어 돌려준다.
+    private val pdfLock = Any()
+    private val pdfOpen = LinkedHashMap<String, Pair<ParcelFileDescriptor, PdfRenderer>>()
+    private val pdfIn = HashMap<String, FileOutputStream>()
+    private fun pdfDir() = File(filesDir, "pdf").apply { mkdirs() }
+    private fun pdfFile(id: String) = File(pdfDir(), "$id.pdf")
+    private fun okId(id: String) = id.isNotEmpty() && id.length < 64 && id.all { it.isLetterOrDigit() }
+
+    private fun resp(code: Int, mime: String, body: ByteArray): WebResourceResponse {
+        val phrase = if (code == 200) "OK" else if (code == 404) "Not Found" else "Error"
+        return WebResourceResponse(mime, null, code, phrase, mapOf("Access-Control-Allow-Origin" to "*", "Cache-Control" to "no-store"), ByteArrayInputStream(body))
+    }
+
+    private fun renderer(id: String): PdfRenderer? {
+        pdfOpen[id]?.let { return it.second }
+        val f = pdfFile(id)
+        if (!f.exists()) return null
+        while (pdfOpen.size >= 2) {            // 열어 두는 문서는 2개까지
+            val k = pdfOpen.keys.first()
+            val old = pdfOpen.remove(k)!!
+            try { old.second.close() } catch (_: Exception) { }
+            try { old.first.close() } catch (_: Exception) { }
+        }
+        val fd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
+        val r = PdfRenderer(fd)
+        pdfOpen[id] = Pair(fd, r)
+        return r
+    }
+
+    private fun pdfServe(u: Uri): WebResourceResponse = synchronized(pdfLock) { pdfServe0(u) }
+
+    private fun pdfServe0(u: Uri): WebResourceResponse {
+        val seg = u.pathSegments                      // pdf / <id> / <쪽 번호 | sizes>
+        if (seg.size != 3 || seg[0] != "pdf" || !okId(seg[1])) return resp(400, "text/plain", ByteArray(0))
+        val r = renderer(seg[1]) ?: return resp(404, "text/plain", ByteArray(0))
+        if (seg[2] == "sizes") {
+            val arr = JSONArray()
+            for (i in 0 until r.pageCount) { val pg = r.openPage(i); arr.put(JSONArray().put(pg.width).put(pg.height)); pg.close() }
+            return resp(200, "application/json", arr.toString().toByteArray())
+        }
+        val n = seg[2].toIntOrNull() ?: return resp(400, "text/plain", ByteArray(0))
+        if (n < 1 || n > r.pageCount) return resp(404, "text/plain", ByteArray(0))
+        val w = (u.getQueryParameter("w")?.toIntOrNull() ?: 560).coerceIn(100, 3000)
+        val pg = r.openPage(n - 1)
+        val out = ByteArrayOutputStream()
+        try {
+            val h = Math.max(1, Math.round(w.toFloat() * pg.height / pg.width))
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            bmp.eraseColor(Color.WHITE)
+            pg.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            bmp.compress(Bitmap.CompressFormat.JPEG, if (w <= 700) 82 else 92, out)
+            bmp.recycle()
+        } finally { pg.close() }
+        return resp(200, "image/jpeg", out.toByteArray())
     }
 
     // ---------- 손글씨 → 텍스트 (ML Kit, 기기 안에서 처리) ----------
@@ -303,6 +386,7 @@ class MainActivity : Activity() {
     companion object {
         private const val RC_FILE = 11
         private const val RC_AUTH = 12
+        private const val PDF_HOST = "sjnote.native"
         private const val OFFLINE = "<meta name=viewport content='width=device-width,initial-scale=1'>" +
             "<body style='font:17px sans-serif;display:grid;place-items:center;height:90vh;margin:0;background:#f3f5f8;color:#1a1d23;text-align:center'>" +
             "<div><p>인터넷에 연결되지 않아 앱을 처음 불러오지 못했습니다.<br>한 번 열린 뒤에는 인터넷 없이도 쓸 수 있습니다.</p>" +
