@@ -142,20 +142,42 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
-        if (isPen(e)) {
-            setBtn(btnOf(e))
-            val std = when (e.actionMasked) {
-                211 -> MotionEvent.ACTION_DOWN; 212 -> MotionEvent.ACTION_UP
-                213 -> MotionEvent.ACTION_MOVE; 214 -> MotionEvent.ACTION_CANCEL
-                else -> -1
-            }
-            if (std >= 0) {          // 웹 화면이 알아듣는 일반 동작으로 바꿔서 넘긴다
-                val c = MotionEvent.obtain(e)
-                c.action = std
-                try { return super.dispatchTouchEvent(c) } finally { c.recycle() }
-            }
+        if (!isPen(e)) return super.dispatchTouchEvent(e)
+        val a = e.actionMasked
+        val on = btnOf(e)
+        val std = when (a) {
+            211 -> MotionEvent.ACTION_DOWN; 212 -> MotionEvent.ACTION_UP
+            213 -> MotionEvent.ACTION_MOVE; 214 -> MotionEvent.ACTION_CANCEL
+            else -> a
         }
-        return super.dispatchTouchEvent(e)
+        if (std == MotionEvent.ACTION_DOWN) {
+            val d = "동작 $a, 버튼 ${e.buttonState}, 종류 ${e.getToolType(0)}"
+            web.evaluateJavascript("window.N&&(N.penDiag=${JSONObject.quote(d)})", null)
+        }
+        setBtn(on)
+        // 버튼을 누른 채 쓰면 웹 화면이 그 터치를 필기로 받지 않는다.
+        // 그래서 버튼 표시를 뗀 평범한 펜 터치로 바꿔 넘기고, 버튼 여부는 N.penBtn 으로 따로 알린다.
+        val r = if (on || std != a) {
+            val c = plain(e, if (std != a) std else e.action)
+            try { super.dispatchTouchEvent(c) } finally { c.recycle() }
+        } else super.dispatchTouchEvent(e)
+        if (std == MotionEvent.ACTION_UP || std == MotionEvent.ACTION_CANCEL) setBtn(false)
+        return r
+    }
+
+    /** 같은 위치·필압을 가진, 버튼이 안 눌린 일반 펜 이벤트를 새로 만든다(묶여 온 중간 점 포함) */
+    private fun plain(e: MotionEvent, action: Int): MotionEvent {
+        val n = e.pointerCount
+        val props = Array(n) { i -> MotionEvent.PointerProperties().also { e.getPointerProperties(i, it); it.toolType = MotionEvent.TOOL_TYPE_STYLUS } }
+        fun coords(h: Int) = Array(n) { i -> MotionEvent.PointerCoords().also { if (h < 0) e.getPointerCoords(i, it) else e.getHistoricalPointerCoords(i, h, it) } }
+        val hs = e.historySize
+        val out = MotionEvent.obtain(
+            e.downTime, if (hs > 0) e.getHistoricalEventTime(0) else e.eventTime, action, n, props, coords(if (hs > 0) 0 else -1),
+            e.metaState, 0, e.xPrecision, e.yPrecision, e.deviceId, e.edgeFlags, e.source, e.flags
+        )
+        for (h in 1 until hs) out.addBatch(e.getHistoricalEventTime(h), coords(h), e.metaState)
+        if (hs > 0) out.addBatch(e.eventTime, coords(-1), e.metaState)
+        return out
     }
 
     override fun dispatchGenericMotionEvent(e: MotionEvent): Boolean {
